@@ -1,0 +1,37 @@
+{
+  "name": "chameleoproxy-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Mock server interceptor with React dashboard for testing web and mobile applications",
+  "type": "module",
+  "packageManager": "npm@10.2.3",
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "start": "node apps/server/dist/index.js",
+    "deploy": "./scripts/deploy.sh",
+    "db:init": "tsx apps/server/src/scripts/init-db.ts",
+    "pm2:start": "node scripts/pm2-start.cjs",
+    "pm2:stop": "node scripts/pm2-stop.cjs",
+    "pm2:restart": "node scripts/pm2-restart.cjs",
+    "pm2:status": "node scripts/pm2-status.cjs",
+    "pm2:logs": "pm2 logs"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "pm2": "^7.1.4",
+    "turbo": "^2.0.0",
+    "typescript": "^5.3.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "jsonpath": "^1.3.0",
+    "mustache": "^4.2.0"
+  }
+}
