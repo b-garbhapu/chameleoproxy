@@ -17,6 +17,7 @@ import {
   getLogsByAction,
   getRecentLogs,
   getLogById,
+  deleteLogs,
   getLogPreviewChars,
   getDbPruneConfig,
   getStatsForPeriod,
@@ -29,8 +30,11 @@ import {
 } from '../services/database';
 import { generatePACFile } from '../services/pac-generator';
 import { getHealthStatus } from '../services/health';
+import type { CertificateAuthority } from '../services/ca';
+import { getLanAddresses, getRequestProxyHost } from '../services/network';
+import { broadcastTrafficDeleted } from '../services/websocket';
 
-export function setupRoutes(app: express.Express) {
+export function setupRoutes(app: express.Express, ca?: CertificateAuthority) {
   // ============ GROUPS API ============
 
   app.get('/api/groups', (req, res) => {
@@ -101,7 +105,6 @@ export function setupRoutes(app: express.Express) {
         return res.status(400).json({ error: 'group_id is required' });
       }
       const rule = createRule(req.body);
-      regeneratePacFile();
       res.status(201).json({ id: rule, message: 'Rule created' });
     } catch (error) {
       console.error('Error creating rule:', error);
@@ -115,7 +118,6 @@ export function setupRoutes(app: express.Express) {
       const updates = req.body;
       updateRule(id, updates);
       saveDatabase(); // Save to file after update
-      regeneratePacFile();
       res.json({ message: 'Rule updated' });
     } catch (error) {
       console.error('Error updating rule:', error);
@@ -128,7 +130,6 @@ export function setupRoutes(app: express.Express) {
       const id = parseInt(req.params.id);
       deleteRule(id);
       saveDatabase(); // Save to file after delete
-      regeneratePacFile();
       res.json({ message: 'Rule deleted' });
     } catch (error) {
       console.error('Error deleting rule:', error);
@@ -243,7 +244,6 @@ export function setupRoutes(app: express.Express) {
       }
 
       saveDatabase();
-      regeneratePacFile();
 
       res.status(201).json({
         message: `Imported ${groupsCreated} new group(s) and ${rulesCreated} rule(s)`,
@@ -269,9 +269,20 @@ export function setupRoutes(app: express.Express) {
     }
   });
 
+  app.delete('/api/logs', (req, res) => {
+    try {
+      const result = deleteLogs();
+      broadcastTrafficDeleted(result.deleteThroughId);
+      res.json(result);
+    } catch (error) {
+      console.error('Error deleting traffic logs:', error);
+      res.status(500).json({ error: 'Failed to delete traffic logs' });
+    }
+  });
+
   app.get('/api/logs/recent', (req, res) => {
     try {
-      const limit = parseInt(req.query.limit as string) || 100;
+      const limit = parseInt(req.query.limit as string) || Number(process.env.LOG_LIMIT || 300) || 300;
       const logs = getRecentLogs(limit);
       res.json({ data: logs });
     } catch (error) {
@@ -401,7 +412,7 @@ export function setupRoutes(app: express.Express) {
       port: Number(process.env.PORT || 3456),
       proxy_port: Number(process.env.PROXY_PORT || 3457),
       ui_port: Number(process.env.UI_PORT || 3000),
-      log_limit: Number(process.env.LOG_LIMIT || 100),
+      log_limit: Number(process.env.LOG_LIMIT || 300),
       log_preview_chars: getLogPreviewChars(),
       db_prune_threshold: prune.threshold,
       db_prune_count: prune.pruneCount,
@@ -467,8 +478,7 @@ export function setupRoutes(app: express.Express) {
     try {
       const enabled = req.body.enabled !== undefined ? Boolean(req.body.enabled) : true;
       const id = createInterceptUrl(req.body.url_pattern, enabled, req.body.description);
-      regeneratePacFile();
-      res.status(201).json({ id, message: 'URL pattern added and PAC regenerated' });
+      res.status(201).json({ id, message: 'URL pattern added' });
     } catch (error) {
       console.error('Error adding intercept URL:', error);
       res.status(500).json({ error: 'Failed to add URL pattern' });
@@ -479,8 +489,7 @@ export function setupRoutes(app: express.Express) {
     try {
       const id = parseInt(req.params.id);
       updateInterceptUrl(id, req.body);
-      regeneratePacFile();
-      res.json({ message: 'URL pattern updated and PAC regenerated' });
+      res.json({ message: 'URL pattern updated' });
     } catch (error) {
       console.error('Error updating intercept URL:', error);
       res.status(500).json({ error: 'Failed to update URL pattern' });
@@ -491,8 +500,7 @@ export function setupRoutes(app: express.Express) {
     try {
       const id = parseInt(req.params.id);
       deleteInterceptUrl(id);
-      regeneratePacFile();
-      res.json({ message: 'URL pattern deleted and PAC regenerated' });
+      res.json({ message: 'URL pattern deleted' });
     } catch (error) {
       console.error('Error deleting intercept URL:', error);
       res.status(500).json({ error: 'Failed to delete URL pattern' });
@@ -501,11 +509,37 @@ export function setupRoutes(app: express.Express) {
 
   // ============ PAC FILE ENDPOINTS ============
 
+  app.get('/api/ca.crt', (req, res) => {
+    if (!ca) {
+      res.status(503).json({ error: 'CA certificate is unavailable' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/x-x509-ca-cert');
+    res.setHeader('Content-Disposition', 'attachment; filename="chameleoproxy-ca.crt"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(ca.cert);
+  });
+
+  app.get('/api/mobile-setup', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      addresses: getLanAddresses(),
+      apiPort: Number(process.env.PORT || 3456),
+      proxyPort: Number(process.env.PROXY_PORT || 3457)
+    });
+  });
+
   app.get('/api/pac', (req, res) => {
     try {
+      if (req.query.target !== undefined && req.query.target !== 'android-emulator') {
+        return res.status(400).json({ error: 'Unsupported PAC target' });
+      }
       const enabledUrls = getEnabledInterceptUrls();
-      const proxyHost = `127.0.0.1:${process.env.PROXY_PORT || 3457}`;
-      const pacContent = generatePACFile(enabledUrls as any, proxyHost);
+      const proxyHost = getRequestProxyHost(
+        req.query.target === 'android-emulator' ? '10.0.2.2' : req.socket.localAddress,
+        Number(process.env.PROXY_PORT || 3457)
+      );
+      const pacContent = generatePACFile(enabledUrls, proxyHost);
       res.setHeader('Content-Type', 'application/x-ns-proxy-autoconfig');
       res.setHeader('Cache-Control', 'no-store');
       res.send(pacContent);
@@ -517,8 +551,14 @@ export function setupRoutes(app: express.Express) {
 
   app.post('/api/pac/generate', (req, res) => {
     try {
+      if (req.query.target !== undefined && req.query.target !== 'android-emulator') {
+        return res.status(400).json({ error: 'Unsupported PAC target' });
+      }
       const interceptUrls = req.body.intercept_urls || getEnabledInterceptUrls();
-      const proxyHost = `127.0.0.1:${process.env.PROXY_PORT || 3457}`;
+      const proxyHost = getRequestProxyHost(
+        req.query.target === 'android-emulator' ? '10.0.2.2' : req.socket.localAddress,
+        Number(process.env.PROXY_PORT || 3457)
+      );
       const pacContent = generatePACFile(interceptUrls, proxyHost);
 
       res.setHeader('Content-Type', 'application/x-ns-proxy-autoconfig');
@@ -591,7 +631,8 @@ export function setupRoutes(app: express.Express) {
         },
         logs: {
           get: '/api/logs - Get logs with optional filters',
-          'get/recent': '/api/logs/recent - Get recent logs (default 100)',
+          delete: '/api/logs - Delete all stored traffic logs',
+          'get/recent': '/api/logs/recent - Get recent logs (default LOG_LIMIT or 300)',
           'get/:action': '/api/logs/:action - Get logs by action (mocked, modified, etc.)',
           'export/json': '/api/logs/export/json - Export as JSON',
           'export/csv': '/api/logs/export/csv - Export as CSV',
@@ -610,9 +651,11 @@ export function setupRoutes(app: express.Express) {
           delete: '/api/intercept-urls/:id - Delete URL pattern',
         },
         pac: {
-          get: '/api/pac - Generate and download PAC file',
+          get: '/api/pac - Generate PAC from enabled URLs (optional target=android-emulator)',
           post: '/api/pac/generate - Generate PAC file with custom data',
         },
+        ca: { get: '/api/ca.crt - Download the proxy CA certificate' },
+        mobile_setup: { get: '/api/mobile-setup - List LAN interfaces and service ports' },
         health: {
           get: '/health - Health check',
         },
@@ -645,17 +688,4 @@ function findChromeExecutable(): string | null {
     if (fs.existsSync(candidate)) return candidate;
   }
   return null;
-}
-
-function regeneratePacFile(): void {
-  try {
-    const enabledUrls = getEnabledInterceptUrls();
-    const proxyHost = `127.0.0.1:${process.env.PROXY_PORT || 3457}`;
-    const pacContent = generatePACFile(enabledUrls as any, proxyHost);
-    const pacPath = path.join(process.cwd(), 'proxy.pac');
-    fs.writeFileSync(pacPath, pacContent, 'utf8');
-    console.log(`[PAC] Regenerated ${pacPath} (${enabledUrls.length} intercept URLs)`);
-  } catch (error) {
-    console.error('[PAC] Failed to regenerate PAC file:', error);
-  }
 }

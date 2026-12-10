@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import Editor, { DiffEditor } from '@monaco-editor/react';
+import { getRuleActionBadge } from './ruleActions';
 
 interface RequestResponseViewerProps {
   log: any;
@@ -344,7 +345,7 @@ export default function RequestResponseViewer({
                   <label style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-secondary)', fontWeight: 600, marginBottom: '4px' }}>
                     Action
                   </label>
-                  <span style={{ fontSize: '0.85rem' }}>{log.action_taken.replace(/_/g, ' ')}</span>
+                  <span style={{ fontSize: '0.85rem' }}>{getRuleActionBadge(log.rule_type)?.label || log.action_taken.replace(/_/g, ' ')}</span>
                 </div>
               )}
             </div>

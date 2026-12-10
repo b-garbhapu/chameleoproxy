@@ -60,6 +60,7 @@ async function initializeDatabase() {
       group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL,
       rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL,
       rule_name TEXT,
+      rule_type TEXT,
 
       -- Request details
       method TEXT NOT NULL DEFAULT 'GET',

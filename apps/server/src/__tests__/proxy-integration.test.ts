@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import tls from 'node:tls';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chameleoproxy-e2e-'));
 process.env.DB_PATH = path.join(tmpDir, 'e2e.db');
+process.env.CA_PATH = path.join(tmpDir, 'ca.json');
 
 let dbMod: typeof import('../services/database');
 let appMod: typeof import('../app');
@@ -159,6 +161,81 @@ describe('ChameleoProxyEngine end-to-end interception', () => {
     assert.equal(res.statusCode, 201);
     assert.equal(res.headers['x-mocked'], 'true');
     assert.deepEqual(JSON.parse(res.body), { mocked: true, q: '42' });
+    assert.equal(dbMod.getLogsByFilter({ url: '/fast-mock' })[0].rule_type, 'mock');
+  });
+
+  it('records the actual redirect, timeout, and delay rule types', async () => {
+    const group = dbMod.getGroups()[0];
+    const cases = [
+      { type: 'redirect', path: '/redirect-fast', conditional: false, status: 302 },
+      { type: 'redirect', path: '/redirect-conditional', conditional: true, status: 302 },
+      { type: 'timeout', path: '/timeout-fast', conditional: false, status: 504 },
+      { type: 'timeout', path: '/timeout-conditional', conditional: true, status: 504 },
+      { type: 'delay', path: '/delay-fast', conditional: false, status: 200 },
+      { type: 'delay', path: '/delay-conditional', conditional: true, status: 200 },
+      { type: 'variable_delay', path: '/variable-delay', conditional: false, status: 200 }
+    ] as const;
+    for (const item of cases) {
+      const ruleId = dbMod.createRule({
+        group_id: group.id, name: item.path, enabled: true, priority: 100, method: 'GET',
+        intercept_url: `http://127.0.0.1:${upstreamPort}${item.path}`,
+        matchers: item.conditional ? { responseStatus: { operator: '==', value: '200' } } : {},
+        rule_type: item.type, delay_ms: 1, mock_response_status: item.status,
+        response_config: { redirectUrl: '/destination', redirectStatus: 302, delayMinMs: 1, delayMaxMs: 1 }
+      });
+      const response = await sendViaProxy(item.path);
+      assert.equal(response.statusCode, item.status, item.path);
+      assert.equal(dbMod.getLogsByFilter({ url: item.path })[0].rule_type, item.type, item.path);
+      if (item.path === '/redirect-fast') {
+        dbMod.updateRule(ruleId, { rule_type: 'mock' });
+        dbMod.deleteRule(ruleId);
+        assert.equal(dbMod.getLogsByFilter({ url: item.path })[0].rule_type, 'redirect');
+      }
+    }
+  });
+
+  it('uses the persisted CA to intercept HTTPS', async () => {
+    const ca = JSON.parse(fs.readFileSync(process.env.CA_PATH!, 'utf8')) as { cert: string };
+    dbMod.createRule({
+      group_id: dbMod.getGroups()[0].id,
+      name: 'HTTPS Mock',
+      enabled: true,
+      priority: 100,
+      method: 'GET',
+      intercept_url: 'https://mobile.example.test/hello',
+      matchers: {},
+      rule_type: 'mock',
+      mock_response_status: 200,
+      mock_response_body: 'secure mock',
+      response_config: { contentType: 'text/plain' }
+    });
+
+    const response = await new Promise<string>((resolve, reject) => {
+      const connect = http.request({
+        host: '127.0.0.1',
+        port: proxyPort,
+        method: 'CONNECT',
+        path: 'mobile.example.test:443'
+      });
+      connect.on('connect', (res, socket) => {
+        if (res.statusCode !== 200) {
+          socket.destroy();
+          reject(new Error(`Proxy CONNECT failed: ${res.statusCode}`));
+          return;
+        }
+        const secure = tls.connect({ socket, servername: 'mobile.example.test', ca: ca.cert }, () => {
+          secure.write('GET /hello HTTP/1.1\r\nHost: mobile.example.test\r\nConnection: close\r\n\r\n');
+        });
+        let body = '';
+        secure.on('data', (chunk) => { body += chunk.toString(); });
+        secure.on('end', () => resolve(body));
+        secure.on('error', reject);
+      });
+      connect.on('error', reject);
+      connect.end();
+    });
+    assert.match(response, /^HTTP\/1\.1 200/);
+    assert.match(response, /secure mock/);
   });
 
   it('forwards conditional mock rule to upstream and only mocks when status == 500', async () => {
@@ -166,11 +243,13 @@ describe('ChameleoProxyEngine end-to-end interception', () => {
     const okRes = await sendViaProxy('/ok-200-fallback');
     assert.equal(okRes.statusCode, 200);
     assert.deepEqual(JSON.parse(okRes.body), { ok: true, source: 'upstream' });
+    assert.equal(dbMod.getLogsByFilter({ url: '/ok-200-fallback' })[0].rule_type, null);
 
     // Upstream returns 500 -> overridden by fallback mock
     const failRes = await sendViaProxy('/fail-500-fallback');
     assert.equal(failRes.statusCode, 200);
     assert.deepEqual(JSON.parse(failRes.body), { fallback: true });
+    assert.equal(dbMod.getLogsByFilter({ url: '/fail-500-fallback' })[0].rule_type, 'mock');
   });
 
   it('applies conditional modify rule to body and headers after upstream responds', async () => {
@@ -179,5 +258,6 @@ describe('ChameleoProxyEngine end-to-end interception', () => {
     assert.equal(res.headers['x-patched'], 'yes');
     assert.equal(res.headers['x-remove'], undefined);
     assert.deepEqual(JSON.parse(res.body), { user: { role: 'admin' } });
+    assert.equal(dbMod.getLogsByFilter({ url: '/modify-me' })[0].rule_type, 'modify');
   });
 });

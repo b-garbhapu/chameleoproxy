@@ -27,7 +27,7 @@ async function main() {
       const existing = before.get(app.name);
       try {
         if (existing && existing.status === 'online') {
-          await restartApp(app.name);
+          await restartApp(app);
           restarted.push({ name: app.name, prevStatus: existing.status });
         } else if (existing) {
           await deleteApp(app.name);

@@ -14,7 +14,7 @@ const DEFAULT_CONSOLE_HEIGHT = 220;
 const MIN_CONSOLE_HEIGHT = 110;
 const MIN_TOP_ROW_HEIGHT = 180;
 const CONSOLE_SPLITTER_HEIGHT = 6;
-const LOG_LIMIT = Number(import.meta.env.VITE_LOG_LIMIT || 100) || 100;
+const LOG_LIMIT = Number(import.meta.env.VITE_LOG_LIMIT || 300) || 300;
 
 export default function Layout() {
   const [groups, setGroups] = useState<Group[]>([]);
@@ -22,6 +22,7 @@ export default function Layout() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLogEntry[]>([]);
   const [serverConnected, setServerConnected] = useState(true);
+  const [webSocketConnected, setWebSocketConnected] = useState(true);
   const [serviceHealth, setServiceHealth] = useState<ServiceHealth>({
     api: true,
     proxy: true,
@@ -36,7 +37,10 @@ export default function Layout() {
   const [showConsoleLogs, setShowConsoleLogs] = useState(false);
   const [showInterceptUrls, setShowInterceptUrls] = useState(false);
   const [clearedConsoleCutoff, setClearedConsoleCutoff] = useState<number>(0);
-  const [clearedTrafficCutoff, setClearedTrafficCutoff] = useState<number>(0);
+  const [deletedTrafficCutoff, setDeletedTrafficCutoff] = useState<number>(0);
+  const [trafficRevision, setTrafficRevision] = useState(0);
+  const [deletingTraffic, setDeletingTraffic] = useState(false);
+  const [fetchingTraffic, setFetchingTraffic] = useState(false);
   const [pacVersion, setPacVersion] = useState<number>(0);
   const [isAddingGroup, setIsAddingGroup] = useState(false);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
@@ -75,6 +79,17 @@ export default function Layout() {
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [workspaceHeight, setWorkspaceHeight] = useState(0);
+  const pendingLogFetches = useRef(new Set<LogEntry[]>());
+  const logFetchSequence = useRef(0);
+  const consoleLogLimit = useRef<number | null>(null);
+
+  const applyTrafficDeletion = useCallback((deleteThroughId: number) => {
+    setDeletedTrafficCutoff(prev => Math.max(prev, deleteThroughId));
+    setLogs(prev => prev.filter(log => log.id > deleteThroughId));
+    setSelectedLogId(prev => prev !== null && prev <= deleteThroughId ? null : prev);
+    setSelectedLogItem(prev => prev && prev.id <= deleteThroughId ? null : prev);
+    setTrafficRevision(prev => prev + 1);
+  }, []);
 
   const fetchGroupsAndRules = useCallback(async () => {
     try {
@@ -97,18 +112,33 @@ export default function Layout() {
     }
   }, []);
 
-  const fetchLogs = useCallback(async () => {
+  const fetchLogs = useCallback(async (notifyOnError = false): Promise<boolean> => {
+    const receivedDuringFetch: LogEntry[] = [];
+    pendingLogFetches.current.add(receivedDuringFetch);
+    const sequence = ++logFetchSequence.current;
     try {
       const res = await fetch(`/api/logs/recent?limit=${LOG_LIMIT}`);
-      if (res.ok) {
-        const data = await res.json();
-        setLogs(data.data || []);
-        setServerConnected(true);
-      } else {
-        setServerConnected(false);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!Array.isArray(data.data)) throw new Error('Invalid response from server');
+      if (sequence === logFetchSequence.current) {
+        const byId = new Map<number, LogEntry>();
+        for (const log of [...receivedDuringFetch, ...data.data]) {
+          if (!byId.has(log.id)) byId.set(log.id, log);
+        }
+        setLogs([...byId.values()].sort((a, b) => b.id - a.id).slice(0, LOG_LIMIT));
+        setTrafficRevision(prev => prev + 1);
       }
-    } catch {
+      setServerConnected(true);
+      return true;
+    } catch (error) {
       setServerConnected(false);
+      if (notifyOnError) {
+        alert(`Could not fetch traffic logs: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      }
+      return false;
+    } finally {
+      pendingLogFetches.current.delete(receivedDuringFetch);
     }
   }, []);
 
@@ -155,12 +185,14 @@ export default function Layout() {
 
     const connect = () => {
       if (cancelled) return;
+      consoleLogLimit.current = null;
       const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
 
       ws.onopen = () => {
         if (cancelled) return;
         retryDelayMs = 2000;
+        setWebSocketConnected(true);
         setServerConnected(true);
         if (wasDisconnectedRef.current) {
           wasDisconnectedRef.current = false;
@@ -174,12 +206,27 @@ export default function Layout() {
           const msg = JSON.parse(event.data);
           if (msg.type === 'init' && Array.isArray(msg.data)) {
             setLogs(msg.data.slice(0, LOG_LIMIT));
+            setTrafficRevision(prev => prev + 1);
           } else if (msg.type === 'log' && msg.data) {
+            for (const pending of pendingLogFetches.current) pending.push(msg.data);
             setLogs(prev => [msg.data, ...prev].slice(0, LOG_LIMIT));
-          } else if (msg.type === 'console_init' && Array.isArray(msg.data)) {
-            setConsoleLogs(msg.data.slice(-500));
+          } else if (msg.type === 'traffic_clear') {
+            const deleteThroughId = msg.data?.deleteThroughId;
+            if (Number.isSafeInteger(deleteThroughId) && deleteThroughId >= 0) {
+              applyTrafficDeletion(deleteThroughId);
+            }
+          } else if (msg.type === 'console_init') {
+            const limit: unknown = msg.limit;
+            if (!Array.isArray(msg.data) || typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0) {
+              console.error('Invalid console log initialization from server');
+              return;
+            }
+            consoleLogLimit.current = limit;
+            setConsoleLogs(msg.data.slice(-limit));
           } else if (msg.type === 'console_log' && msg.data) {
-            setConsoleLogs(prev => [...prev, msg.data].slice(-500));
+            const limit = consoleLogLimit.current;
+            // Entries sent before initialization are included in the initial snapshot.
+            if (limit !== null) setConsoleLogs(prev => [...prev, msg.data].slice(-limit));
           } else if (msg.type === 'health' && msg.data?.services) {
             const s = msg.data.services;
             setServiceHealth({
@@ -198,8 +245,8 @@ export default function Layout() {
       ws.onclose = () => {
         if (cancelled) return;
         wasDisconnectedRef.current = true;
-        setServerConnected(false);
-        setServiceHealth({ api: false, proxy: false, db: false, pac: false });
+        setWebSocketConnected(false);
+        checkHealth();
         const delay = retryDelayMs;
         retryDelayMs = Math.min(15000, retryDelayMs * 2);
         reconnectTimer = setTimeout(connect, delay);
@@ -213,15 +260,7 @@ export default function Layout() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [wsReconnectNonce, fetchGroupsAndRules, fetchLogs]);
-
-  useEffect(() => {
-    if (!serverConnected) return;
-    const logInterval = setInterval(() => {
-      fetchLogs();
-    }, 5000);
-    return () => clearInterval(logInterval);
-  }, [serverConnected, fetchLogs]);
+  }, [wsReconnectNonce, fetchGroupsAndRules, fetchLogs, applyTrafficDeletion, checkHealth]);
 
   useEffect(() => {
     const el = workspaceRef.current;
@@ -622,7 +661,7 @@ export default function Layout() {
     }
   };
 
-  const visibleTrafficLogs = logs.filter(l => (l.id ?? 0) > clearedTrafficCutoff);
+  const visibleTrafficLogs = logs.filter(l => (l.id ?? 0) > deletedTrafficCutoff);
   const visibleConsoleLogs = consoleLogs.filter(entry => entry.id > clearedConsoleCutoff);
 
   const handleClearConsole = () => {
@@ -630,10 +669,33 @@ export default function Layout() {
     setClearedConsoleCutoff(maxId);
   };
 
-  const handleClearTraffic = () => {
-    const maxId = logs.reduce((max, item) => Math.max(max, item.id ?? 0), clearedTrafficCutoff);
-    setClearedTrafficCutoff(maxId);
-    setSelectedLogId(null);
+  const handleDeleteTraffic = async () => {
+    if (deletingTraffic || !window.confirm('Permanently delete all stored traffic logs, including entries hidden by filters? Rules, groups, and Intercept URLs will not be deleted.')) return;
+    setDeletingTraffic(true);
+    try {
+      const response = await fetch('/api/logs', { method: 'DELETE' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result: { deleteThroughId?: unknown } = await response.json();
+      const deleteThroughId = result.deleteThroughId;
+      if (typeof deleteThroughId !== 'number' || !Number.isSafeInteger(deleteThroughId) || deleteThroughId < 0) {
+        throw new Error('Invalid response from server');
+      }
+      applyTrafficDeletion(deleteThroughId);
+    } catch (error) {
+      alert(`Could not confirm that traffic logs were deleted: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    } finally {
+      setDeletingTraffic(false);
+    }
+  };
+
+  const handleFetchTraffic = async () => {
+    if (fetchingTraffic) return;
+    setFetchingTraffic(true);
+    try {
+      await fetchLogs(true);
+    } finally {
+      setFetchingTraffic(false);
+    }
   };
 
   return (
@@ -661,7 +723,7 @@ export default function Layout() {
         onToggleTheme={handleToggleTheme}
       />
 
-      {(!serverConnected || !serviceHealth.proxy) && (
+      {(!serverConnected || !webSocketConnected || !serviceHealth.proxy) && (
         <div
           style={{
             flexShrink: 0,
@@ -678,8 +740,10 @@ export default function Layout() {
         >
           <span>
             {!serverConnected
-              ? 'Backend server / database is offline. Background log polling and server actions are paused until reconnected.'
-              : 'HTTP/HTTPS MITM Proxy is offline. Traffic interception on the proxy port is unavailable.'}
+              ? 'Backend server / database is offline. Server actions are unavailable until reconnected.'
+              : !webSocketConnected
+                ? 'Live traffic updates are disconnected. Use Fetch to reload recent traffic while reconnecting.'
+                : 'HTTP/HTTPS MITM Proxy is offline. Traffic interception on the proxy port is unavailable.'}
           </span>
           <button
             type="button"
@@ -711,6 +775,12 @@ export default function Layout() {
           groups={groups}
           rules={rules}
           logs={visibleTrafficLogs}
+          logLimit={LOG_LIMIT}
+          deletedTrafficCutoff={deletedTrafficCutoff}
+          trafficRevision={trafficRevision}
+          deletingTraffic={deletingTraffic}
+          fetchingTraffic={fetchingTraffic}
+          webSocketConnected={webSocketConnected}
           selectedGroupId={selectedGroupId}
           selectedRuleId={selectedRuleId}
           selectedLogId={selectedLogId}
@@ -719,7 +789,8 @@ export default function Layout() {
           onGroupClick={handleGroupClick}
           onRuleClick={handleRuleClick}
           onLogClick={handleLogClick}
-          onClearTraffic={handleClearTraffic}
+          onDeleteTraffic={handleDeleteTraffic}
+          onFetchTraffic={handleFetchTraffic}
           onClearContext={handleClearContext}
           onToggleGroup={handleToggleGroup}
           onDeleteGroup={handleDeleteGroup}

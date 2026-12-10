@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import ChameleoLogo from './ChameleoLogo';
+import MobileSetup from './MobileSetup';
 
 export interface ServiceHealth {
   api: boolean;
@@ -45,6 +46,8 @@ export default function Header({
   const [pacCopied, setPacCopied] = useState(false);
   const [launchingChrome, setLaunchingChrome] = useState(false);
   const [launchStatus, setLaunchStatus] = useState<string | null>(null);
+  const [mobileSetupOpen, setMobileSetupOpen] = useState(false);
+  const closeMobileSetup = useCallback(() => setMobileSetupOpen(false), []);
 
   const handleConnectToPac = async () => {
     if (!serverConnected || launchingChrome) return;
@@ -238,7 +241,7 @@ export default function Header({
           type="button"
           disabled={!serverConnected || launchingChrome}
           onClick={handleConnectToPac}
-          className={`btn ${serverConnected ? 'btn-primary' : 'btn-secondary'}`}
+          className={`btn ${serverConnected ? 'btn-primary btn-launch-browser' : 'btn-secondary'}`}
           style={{
             padding: '6px 14px',
             fontSize: '0.8rem',
@@ -249,7 +252,7 @@ export default function Header({
           }}
           title={
             serverConnected
-              ? 'Click here to launch a new Chrome session connected to ChameleoProxy'
+              ? 'Launch an isolated Chrome session using the proxy PAC (certificate checks disabled)'
               : 'Backend server is offline'
           }
         >
@@ -259,13 +262,23 @@ export default function Header({
               ? 'Launching Chrome...'
               : launchStatus === 'launched'
                 ? '✓ Chrome Launched'
-                : 'Connect to PAC'}
+                : 'Launch Proxy Browser'}
           </span>
         </button>
       </div>
 
       {/* Right: Panel & Layout Controls */}
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+
+        <button
+          type="button"
+          className="btn btn-secondary"
+          style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+          onClick={() => setMobileSetupOpen(true)}
+        >
+          Mobile Setup
+        </button>
+        {mobileSetupOpen && <MobileSetup onClose={closeMobileSetup} />}
 
         <button
           type="button"

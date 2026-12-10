@@ -109,6 +109,7 @@ export type LogEntry = {
   group_id?: number;
   rule_id?: number;
   rule_name?: string;
+  rule_type?: Rule['rule_type'] | null;
   method: string;
   url: string;
   headers: any;
@@ -127,6 +128,7 @@ export type LogEntry = {
   modified_response_body?: string;
   modified_response_body_length?: number;
   modified_response_body_truncated?: boolean;
+  is_modified_unchanged?: boolean;
   matchers_matched: any;
   created_at: string;
 };
@@ -154,9 +156,14 @@ export function trimLogBodies<T extends Record<string, any>>(
   original_response_body_truncated?: boolean;
   modified_response_body_length?: number;
   modified_response_body_truncated?: boolean;
+  is_modified_unchanged?: boolean;
 } {
   const out: any = { ...entry };
   const fields = ['response_body', 'original_response_body', 'modified_response_body'] as const;
+
+  if (entry.action_taken === 'modified' && typeof entry.original_response_body === 'string' && typeof entry.response_body === 'string') {
+    out.is_modified_unchanged = entry.original_response_body === entry.response_body;
+  }
 
   for (const field of fields) {
     const val = out[field];
@@ -247,6 +254,7 @@ function initDatabaseSync(): void {
       group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL,
       rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL,
       rule_name TEXT,
+      rule_type TEXT,
       method TEXT NOT NULL DEFAULT 'GET',
       url TEXT NOT NULL,
       headers JSON DEFAULT '{}',
@@ -284,6 +292,11 @@ function initDatabaseSync(): void {
   `;
 
   db.exec(SCHEMA);
+
+  const logColumns = db.pragma('table_info(logs)') as Array<{ name: string }>;
+  if (!logColumns.some((column) => column.name === 'rule_type')) {
+    db.exec('ALTER TABLE logs ADD COLUMN rule_type TEXT');
+  }
 
   // Insert default group if not exists
   const defaultCount = db
@@ -472,9 +485,15 @@ export function deleteRule(id: number): void {
 
 // ============ LOG FUNCTIONS ============
 
-export function clearLogs(): void {
+export function deleteLogs(): { deletedCount: number; deleteThroughId: number } {
   const database = ensureDb();
-  database.prepare('DELETE FROM logs').run();
+  return database.transaction(() => {
+    const { deleteThroughId } = database.prepare(
+      "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'logs'), 0) AS deleteThroughId"
+    ).get() as { deleteThroughId: number };
+    const result = database.prepare('DELETE FROM logs').run();
+    return { deletedCount: result.changes, deleteThroughId };
+  })();
 }
 
 export function pruneOldLogsIfNeeded(): number {
@@ -497,10 +516,10 @@ export function addLog(logEntry: Omit<LogEntry, 'id' | 'created_at'>): number {
   const database = ensureDb();
 
   const stmt = database.prepare(`
-    INSERT INTO logs (request_id, group_id, rule_id, rule_name, method, url, headers, body,
+    INSERT INTO logs (request_id, group_id, rule_id, rule_name, rule_type, method, url, headers, body,
                       query_params, response_status, response_body, response_headers,
                       response_time_ms, action_taken, original_response_body, modified_response_body, matchers_matched)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const info = stmt.run(
@@ -508,6 +527,7 @@ export function addLog(logEntry: Omit<LogEntry, 'id' | 'created_at'>): number {
     logEntry.group_id || null,
     logEntry.rule_id || null,
     logEntry.rule_name || null,
+    logEntry.rule_type ?? null,
     logEntry.method,
     logEntry.url,
     JSON.stringify(logEntry.headers || {}),
@@ -545,8 +565,8 @@ export function getLogsByFilter(filters: Record<string, string>, includeFullBodi
     params.push(`%${filters.url}%`);
   }
   if (filters.method) {
-    sql += ` AND method = ?`;
-    params.push(filters.method);
+    sql += ` AND UPPER(method) = ?`;
+    params.push(filters.method.toUpperCase());
   }
   if (filters.status) {
     sql += ` AND response_status = ?`;
@@ -558,6 +578,39 @@ export function getLogsByFilter(filters: Record<string, string>, includeFullBodi
     } else {
       sql += ` AND action_taken = ?`;
       params.push(filters.action);
+    }
+  }
+  if (filters.displayAction) {
+    const unchanged = `original_response_body IS NOT NULL AND response_body IS NOT NULL AND original_response_body = response_body`;
+    const matched = `(rule_type IS NOT NULL OR rule_id IS NOT NULL OR NULLIF(rule_name, '') IS NOT NULL OR COALESCE(action_taken, '') IN ('mocked', 'modified'))`;
+    switch (filters.displayAction) {
+      case 'matched':
+        sql += ` AND ${matched}`;
+        break;
+      case 'mocked':
+        sql += ` AND action_taken = 'mocked' AND (rule_type = 'mock' OR rule_type IS NULL)`;
+        break;
+      case 'modified':
+        sql += ` AND action_taken = 'modified' AND NOT (${unchanged})`;
+        break;
+      case 'modified_unchanged':
+        sql += ` AND action_taken = 'modified' AND ${unchanged}`;
+        break;
+      case 'intercepted_no_action':
+        sql += ` AND action_taken = 'intercepted_no_action' AND NOT ${matched}`;
+        break;
+      case 'not_intercepted':
+        sql += ` AND action_taken = 'not_intercepted'`;
+        break;
+      case 'redirect':
+      case 'timeout':
+      case 'delay':
+      case 'variable_delay':
+        sql += ` AND rule_type = ?`;
+        params.push(filters.displayAction);
+        break;
+      default:
+        throw new Error(`Unsupported traffic action: ${filters.displayAction}`);
     }
   }
   if (filters.groupId) {
@@ -572,12 +625,16 @@ export function getLogsByFilter(filters: Record<string, string>, includeFullBodi
       CAST(response_status AS TEXT) LIKE ? OR
       action_taken LIKE ? OR
       COALESCE(rule_name, '') LIKE ? OR
+      COALESCE(rule_type, '') LIKE ? OR
+      COALESCE(headers, '') LIKE ? OR
       COALESCE(body, '') LIKE ? OR
+      COALESCE(query_params, '') LIKE ? OR
+      COALESCE(response_headers, '') LIKE ? OR
       COALESCE(response_body, '') LIKE ? OR
       COALESCE(original_response_body, '') LIKE ? OR
       COALESCE(modified_response_body, '') LIKE ?
     )`;
-    params.push(q, q, q, q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q);
   }
 
   const limitVal = parseInt(filters.limit || '100', 10) || 100;
@@ -596,7 +653,7 @@ export function getLogsByAction(action: string): LogEntry[] {
   return rows.map((row) => trimLogBodies(row));
 }
 
-export function getRecentLogs(limit: number = 100): LogEntry[] {
+export function getRecentLogs(limit: number = 300): LogEntry[] {
   const database = ensureDb();
   const rows = database.prepare('SELECT * FROM logs ORDER BY id DESC LIMIT ?').all(limit) as any[];
   return rows.map((row) => trimLogBodies(row));
@@ -610,7 +667,7 @@ export function getStatsForPeriod(start: string, end: string): Record<string, nu
     .prepare(
       `SELECT
         COUNT(*) as total_requests,
-        SUM(CASE WHEN action_taken = 'mocked' THEN 1 ELSE 0 END) as mock_responses,
+        SUM(CASE WHEN action_taken = 'mocked' AND (rule_type = 'mock' OR rule_type IS NULL) THEN 1 ELSE 0 END) as mock_responses,
         SUM(CASE WHEN action_taken = 'modified' THEN 1 ELSE 0 END) as modified_responses,
         SUM(CASE WHEN action_taken = 'not_intercepted' THEN 1 ELSE 0 END) as forwarded_requests,
         AVG(response_time_ms) as avg_response_time

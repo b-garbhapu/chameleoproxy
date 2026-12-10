@@ -1,50 +1,14 @@
+import './load-env.js';
 import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
 import morgan from 'morgan';
-import fs from 'fs';
-import path from 'path';
 import { startMockServer, startProxyServer } from './app';
 import { setupRoutes } from './routes/index';
-import { initDatabase, clearLogs } from './services/database';
+import { initDatabase, deleteLogs } from './services/database';
 import { setupWebSocket, broadcastConsoleLog } from './services/websocket';
 import { initConsoleLogger } from './services/console-logger';
-
-// Load root .env if variables are not already set in process.env
-function loadEnvFile() {
-  const candidates = [
-    path.resolve(process.cwd(), '.env'),
-    path.resolve(process.cwd(), '../../.env')
-  ];
-  for (const envPath of candidates) {
-    if (!fs.existsSync(envPath)) continue;
-    try {
-      const content = fs.readFileSync(envPath, 'utf8');
-      for (const rawLine of content.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#')) continue;
-        const idx = line.indexOf('=');
-        if (idx === -1) continue;
-        const key = line.slice(0, idx).trim();
-        let value = line.slice(idx + 1).trim();
-        if (
-          (value.startsWith('"') && value.endsWith('"')) ||
-          (value.startsWith("'") && value.endsWith("'"))
-        ) {
-          value = value.slice(1, -1);
-        }
-        if (key && process.env[key] === undefined) {
-          process.env[key] = value;
-        }
-      }
-      break;
-    } catch {
-      // Ignore .env read errors
-    }
-  }
-}
-
-loadEnvFile();
+import { loadCertificateAuthority } from './services/ca';
 
 const PORT = process.env.PORT || 3456;
 const PROXY_PORT = Number(process.env.PROXY_PORT || 3457);
@@ -55,8 +19,9 @@ async function startServer() {
 
   // Initialize database first and clear previous session's network traffic logs
   await initDatabase();
-  clearLogs();
+  deleteLogs();
   console.log('✅ Database initialized (network traffic logs cleared)');
+  const ca = await loadCertificateAuthority();
 
   // Create Express app
   const expressApp = express();
@@ -78,7 +43,7 @@ async function startServer() {
   );
 
   // Setup routes
-  setupRoutes(expressApp);
+  setupRoutes(expressApp, ca);
 
   // Start HTTP API server and attach WebSocket
   const httpServer = await startMockServer(expressApp, PORT, HOST);
@@ -86,9 +51,12 @@ async function startServer() {
   console.log(`✅ API & WebSocket server running on http://${HOST}:${PORT}`);
 
   // Start HTTP/HTTPS MITM proxy server for PAC traffic
-  await startProxyServer(PROXY_PORT, HOST);
+  await startProxyServer(PROXY_PORT, HOST, ca);
 
   return httpServer;
 }
 
-startServer().catch(console.error);
+startServer().catch((error) => {
+  console.error('Server startup failed:', error);
+  process.exitCode = 1;
+});

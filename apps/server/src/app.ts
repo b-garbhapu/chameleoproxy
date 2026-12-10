@@ -1,6 +1,7 @@
 import express from 'express';
 import http from 'http';
 import mockttp from 'mockttp';
+import { loadCertificateAuthority, type CertificateAuthority } from './services/ca';
 import { v4 as uuidv4 } from 'uuid';
 import * as cheerio from 'cheerio';
 import jsonpath from 'jsonpath';
@@ -582,8 +583,8 @@ export function applyHeaderModifications(
   return { headers: nextHeaders, changed };
 }
 
-export async function startProxyServer(proxyPort: number = 3457, host: string = '0.0.0.0') {
-  const https = await mockttp.generateCACertificate();
+export async function startProxyServer(proxyPort: number = 3457, host: string = '0.0.0.0', ca?: CertificateAuthority) {
+  const https = ca ?? await loadCertificateAuthority();
   const proxyServer = mockttp.getLocal({ https });
 
   interface PendingRequestMeta {
@@ -689,6 +690,7 @@ export async function startProxyServer(proxyPort: number = 3457, host: string = 
           group_id: matchedRule.group_id,
           rule_id: matchedRule.id,
           rule_name: matchedRule.name,
+          rule_type: matchedRule.rule_type,
           method: req.method,
           url: req.url,
           headers: req.headers as any,
@@ -721,6 +723,7 @@ export async function startProxyServer(proxyPort: number = 3457, host: string = 
           group_id: matchedRule.group_id,
           rule_id: matchedRule.id,
           rule_name: matchedRule.name,
+          rule_type: matchedRule.rule_type,
           method: req.method,
           url: req.url,
           headers: req.headers as any,
@@ -753,6 +756,7 @@ export async function startProxyServer(proxyPort: number = 3457, host: string = 
           group_id: matchedRule.group_id,
           rule_id: matchedRule.id,
           rule_name: matchedRule.name,
+          rule_type: matchedRule.rule_type,
           method: req.method,
           url: req.url,
           headers: req.headers as any,
@@ -865,6 +869,7 @@ export async function startProxyServer(proxyPort: number = 3457, host: string = 
               group_id: matchedRule.group_id,
               rule_id: matchedRule.id,
               rule_name: matchedRule.name,
+              rule_type: matchedRule.rule_type,
               method: meta.method,
               url: meta.url,
               headers: meta.headers as any,
@@ -890,6 +895,7 @@ export async function startProxyServer(proxyPort: number = 3457, host: string = 
               group_id: matchedRule.group_id,
               rule_id: matchedRule.id,
               rule_name: matchedRule.name,
+              rule_type: matchedRule.rule_type,
               method: meta.method,
               url: meta.url,
               headers: meta.headers as any,
@@ -915,6 +921,7 @@ export async function startProxyServer(proxyPort: number = 3457, host: string = 
               group_id: matchedRule.group_id,
               rule_id: matchedRule.id,
               rule_name: matchedRule.name,
+              rule_type: matchedRule.rule_type,
               method: meta.method,
               url: meta.url,
               headers: meta.headers as any,
@@ -952,6 +959,7 @@ export async function startProxyServer(proxyPort: number = 3457, host: string = 
               group_id: matchedRule.group_id,
               rule_id: matchedRule.id,
               rule_name: matchedRule.name,
+              rule_type: matchedRule.rule_type,
               method: meta.method,
               url: meta.url,
               headers: meta.headers as any,
@@ -1061,6 +1069,7 @@ export async function startProxyServer(proxyPort: number = 3457, host: string = 
         group_id: matchedRule.group_id,
         rule_id: matchedRule.id,
         rule_name: matchedRule.name,
+        rule_type: matchedRule.rule_type,
         method: meta.method,
         url: meta.url,
         headers: meta.headers as any,
