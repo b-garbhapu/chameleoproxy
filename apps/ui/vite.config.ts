@@ -20,7 +20,7 @@ function loadRootEnv(): Record<string, string> {
 const fileEnv = loadRootEnv();
 const UI_PORT = Number(process.env.UI_PORT || fileEnv.UI_PORT || 3000);
 const SERVER_PORT = Number(process.env.PORT || fileEnv.PORT || 3456);
-const LOG_LIMIT = Number(process.env.VITE_LOG_LIMIT || process.env.LOG_LIMIT || fileEnv.LOG_LIMIT || 300);
+const LOG_LIMIT = Number(process.env.VITE_LOG_LIMIT || process.env.LOG_LIMIT || fileEnv.LOG_LIMIT || 100);
 
 export default defineConfig({
   define: {

@@ -38,16 +38,9 @@ function startApp(appConfig) {
   });
 }
 
-function restartApp(appConfig) {
+function restartApp(name) {
   return new Promise((resolve, reject) => {
-    pm2.restart(
-      {
-        ...appConfig,
-        cwd: path.resolve(ROOT_DIR, appConfig.cwd || '.'),
-        windowsHide: true
-      },
-      (err) => (err ? reject(err) : resolve())
-    );
+    pm2.restart(name, (err) => (err ? reject(err) : resolve()));
   });
 }
 

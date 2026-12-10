@@ -48,7 +48,6 @@ Thumbs.db
 *.db-shm
 *.db-wal
 apps/server/proxy.pac
-.chameleoproxy/
 
 # Local AI agent instructions
 AGENTS.md

@@ -23,7 +23,7 @@ const fileEnv = loadRootEnv();
 const UI_PORT = process.env.UI_PORT || fileEnv.UI_PORT || '3000';
 const SERVER_PORT = process.env.PORT || fileEnv.PORT || '3456';
 const PROXY_PORT = process.env.PROXY_PORT || fileEnv.PROXY_PORT || '3457';
-const LOG_LIMIT = process.env.LOG_LIMIT || fileEnv.LOG_LIMIT || '300';
+const LOG_LIMIT = process.env.LOG_LIMIT || fileEnv.LOG_LIMIT || '100';
 
 module.exports = {
   apps: [

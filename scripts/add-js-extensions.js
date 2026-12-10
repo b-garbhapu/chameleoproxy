@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, readdirSync } from 'fs';
 import { fileURLToPath } from 'url';
-import { dirname, extname, join } from 'path';
+import { dirname, join } from 'path';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -20,10 +20,14 @@ function addJsExtensions(dir) {
     try {
       let content = readFileSync(filePath, 'utf-8');
 
+      // Replace relative imports without .js extension (both ./ and ../)
+      // Match: from './path' or from '../path' where path doesn't end with .js
       content = content.replace(
-        /\b(from\s+|import\s*\(\s*|import\s+)(['"])(\.{1,2}\/[^'"]+)\2/g,
-        (fullMatch, prefix, quote, importPath) =>
-          extname(importPath) ? fullMatch : `${prefix}${quote}${importPath}.js${quote}`
+        /from\s+['"](\.{1,2})\/([^'"\/]+)['"]/g,
+        (fullMatch, prefix, pathPart, quote) => {
+          const newPath = `${prefix}/${pathPart}.js`;
+          return `from '${newPath}'`;
+        }
       );
 
       writeFileSync(filePath, content);

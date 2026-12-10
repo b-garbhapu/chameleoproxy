@@ -77,16 +77,6 @@ body {
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-:root:not([data-theme='light']) select {
-  color-scheme: dark;
-}
-
-:root:not([data-theme='light']) select option,
-:root:not([data-theme='light']) select optgroup {
-  background-color: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
 /* Scrollbar styles */
 * {
   scrollbar-width: thin;
@@ -140,14 +130,6 @@ body {
 
 .btn-primary:hover {
   opacity: 0.92;
-}
-
-.btn-launch-browser {
-  background: #047857;
-}
-
-.btn-launch-browser:hover {
-  background: #065f46;
 }
 
 .btn-secondary {
