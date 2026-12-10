@@ -66,6 +66,12 @@ interface ResizableGridLayoutProps {
   groups: Group[];
   rules: Rule[];
   logs: TrafficLogEntry[];
+  logLimit: number;
+  deletedTrafficCutoff: number;
+  trafficRevision: number;
+  deletingTraffic: boolean;
+  fetchingTraffic: boolean;
+  webSocketConnected: boolean;
   selectedGroupId: number | null;
   selectedRuleId: number | null;
   selectedLogId: number | null;
@@ -74,7 +80,8 @@ interface ResizableGridLayoutProps {
   onGroupClick: (group: Group) => void;
   onRuleClick: (rule: Rule) => void;
   onLogClick: (log: TrafficLogEntry) => void;
-  onClearTraffic?: () => void;
+  onDeleteTraffic?: () => void;
+  onFetchTraffic: () => void;
   onClearContext: () => void;
   onToggleGroup: (id: number, enabled: boolean) => void;
   onDeleteGroup: (id: number) => void;
@@ -119,6 +126,12 @@ export default function ResizableGridLayout({
   groups,
   rules,
   logs,
+  logLimit,
+  deletedTrafficCutoff,
+  trafficRevision,
+  deletingTraffic,
+  fetchingTraffic,
+  webSocketConnected,
   selectedGroupId,
   selectedRuleId,
   selectedLogId,
@@ -127,7 +140,8 @@ export default function ResizableGridLayout({
   onGroupClick,
   onRuleClick,
   onLogClick,
-  onClearTraffic,
+  onDeleteTraffic,
+  onFetchTraffic,
   onClearContext,
   onToggleGroup,
   onDeleteGroup,
@@ -508,8 +522,15 @@ export default function ResizableGridLayout({
       {/* Right Pane - Network Traffic */}
       <NetworkTrafficPanel
         logs={logs}
+        logLimit={logLimit}
+        deletedTrafficCutoff={deletedTrafficCutoff}
+        trafficRevision={trafficRevision}
+        deletingTraffic={deletingTraffic}
+        fetchingTraffic={fetchingTraffic}
+        webSocketConnected={webSocketConnected}
         onLogClick={onLogClick}
-        onClearLogs={onClearTraffic}
+        onDeleteLogs={onDeleteTraffic}
+        onFetchLogs={onFetchTraffic}
         selectedLogId={selectedLogId}
         style={{
           width: `${effectiveRightWidth}px`,
@@ -1382,7 +1403,7 @@ function WelcomeView() {
           icon="⚡"
           title="PAC & MITM Interception"
           color="59, 130, 246"
-          description="Define wildcard Intercept URLs and launch a pre-configured Chrome session via Connect to PAC."
+          description="Define wildcard Intercept URLs and launch a pre-configured Chrome session via Launch Proxy Browser."
         />
         <FeatureCard
           icon="📝"
@@ -1418,7 +1439,7 @@ function WelcomeView() {
         <h2 style={{ margin: '0 0 10px 0', fontSize: '0.95rem', color: 'var(--text-primary)' }}>Quick Start</h2>
         <ol style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', paddingLeft: '18px', margin: 0, lineHeight: 1.8 }}>
           <li>Open <strong>📡 Intercept URLs</strong> in the header to add wildcard domains/URLs to route through the proxy.</li>
-          <li>Click <strong>Connect to PAC</strong> in the center header to launch an isolated Chrome session wired to ChameleoProxy.</li>
+          <li>Click <strong>Launch Proxy Browser</strong> in the center header to launch an isolated Chrome session wired to ChameleoProxy.</li>
           <li>Create rules under <strong>Groups &amp; Rules</strong>, or click <strong>+ Create Rule</strong> from any request in <strong>Network Traffic</strong>.</li>
           <li>Toggle <strong>📜 Console Log</strong> to watch live server and proxy rule-evaluation logs grouped by request, and drag dividers to resize panes.</li>
         </ol>

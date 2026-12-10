@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ResizablePanel from './ResizablePanel';
 import type { TrafficLogEntry } from './NetworkTrafficPanel';
+import { getRuleActionBadge, RULE_ACTIONS, type RuleType } from './ruleActions';
 
 export type ConsoleLogLevel = 'info' | 'warn' | 'error' | 'debug';
 export type ConsoleLogSource = 'proxy' | 'api' | 'db' | 'pac' | 'ws' | 'system';
@@ -40,28 +41,6 @@ type TimelineItem =
       entries: ConsoleLogEntry[];
       highestLevel: ConsoleLogLevel;
     };
-
-function getRuleActionBadge(ruleType?: string): { bg: string; color: string; label: string } | null {
-  if (!ruleType) return null;
-  switch (ruleType) {
-    case 'mock':
-      return { bg: 'rgba(76, 175, 80, 0.2)', color: '#4caf50', label: 'Mocked' };
-    case 'modify':
-      return { bg: 'rgba(156, 39, 176, 0.2)', color: '#c084fc', label: 'Modified' };
-    case 'delay':
-      return { bg: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', label: 'Delayed' };
-    case 'variable_delay':
-      return { bg: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', label: 'Variable Delay' };
-    case 'timeout':
-      return { bg: 'rgba(239, 68, 68, 0.2)', color: '#f87171', label: 'Timeout' };
-    case 'redirect':
-      return { bg: 'rgba(6, 182, 212, 0.2)', color: '#22d3ee', label: 'Redirected' };
-    case 'unmatched':
-      return { bg: 'rgba(107, 114, 128, 0.2)', color: '#9ca3af', label: 'Unmatched' };
-    default:
-      return { bg: 'rgba(107, 114, 128, 0.2)', color: '#9ca3af', label: ruleType };
-  }
-}
 
 function getLevelStyle(level: ConsoleLogLevel): { color: string; bg: string; label: string } {
   switch (level) {
@@ -123,7 +102,7 @@ export default function ConsoleLogPanel({
   const [viewMode, setViewMode] = useState<'grouped' | 'stream'>('grouped');
   const [levelFilter, setLevelFilter] = useState<'all' | ConsoleLogLevel>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | ConsoleLogSource>('all');
-  const [proxyMatchFilter, setProxyMatchFilter] = useState<'all' | 'matched' | 'unmatched'>('all');
+  const [proxyMatchFilter, setProxyMatchFilter] = useState<'all' | 'matched' | 'unmatched' | RuleType>('all');
   const [searchText, setSearchText] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -132,13 +111,19 @@ export default function ConsoleLogPanel({
 
   const filteredEntries = useMemo(() => {
     const q = searchText.trim().toLowerCase();
+    const requestRuleTypes = new Map<string, string>();
+    for (const entry of entries) {
+      if (entry.requestId && entry.ruleType) requestRuleTypes.set(entry.requestId, entry.ruleType);
+    }
     return entries.filter((entry) => {
       if (levelFilter !== 'all' && entry.level !== levelFilter) return false;
       if (sourceFilter !== 'all' && entry.source !== sourceFilter) return false;
       if (sourceFilter === 'proxy' && proxyMatchFilter !== 'all') {
-        const isMatched = Boolean(entry.ruleType && entry.ruleType !== 'unmatched');
+        const ruleType = entry.requestId ? requestRuleTypes.get(entry.requestId) : entry.ruleType;
+        const isMatched = Boolean(ruleType && ruleType !== 'unmatched');
         if (proxyMatchFilter === 'matched' && !isMatched) return false;
-        if (proxyMatchFilter === 'unmatched' && entry.ruleType !== 'unmatched') return false;
+        if (proxyMatchFilter === 'unmatched' && ruleType !== 'unmatched') return false;
+        if (proxyMatchFilter !== 'matched' && proxyMatchFilter !== 'unmatched' && ruleType !== proxyMatchFilter) return false;
       }
       if (!q) return true;
       return (
@@ -285,13 +270,16 @@ export default function ConsoleLogPanel({
             <select
               aria-label="Filter proxy logs by rule match"
               value={proxyMatchFilter}
-              onChange={(e) => setProxyMatchFilter(e.target.value as 'all' | 'matched' | 'unmatched')}
+              onChange={(e) => setProxyMatchFilter(e.target.value as typeof proxyMatchFilter)}
               className="btn btn-secondary"
               style={{ padding: '3px 6px', fontSize: '0.7rem' }}
             >
               <option value="all">All Proxy</option>
               <option value="matched">Matched Rules</option>
               <option value="unmatched">Unmatched Rules</option>
+              {(Object.entries(RULE_ACTIONS) as Array<[RuleType, typeof RULE_ACTIONS[RuleType]]>).map(([type, action]) => (
+                <option key={type} value={type}>{action.label}</option>
+              ))}
             </select>
           )}
 

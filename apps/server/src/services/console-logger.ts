@@ -50,6 +50,14 @@ export function getConsoleBuffer(): ConsoleLogEntry[] {
   return [...consoleBuffer];
 }
 
+export function getConsoleBufferLimit(): number {
+  const limit = MAX_CONSOLE_BUFFER;
+  if (!Number.isSafeInteger(limit) || limit <= 0) {
+    throw new Error('CONSOLE_LOG_BUFFER must be a positive integer');
+  }
+  return limit;
+}
+
 function detectSource(message: string, ctx?: RequestLogContext): ConsoleLogSource {
   if (ctx?.source) return ctx.source;
   const trimmed = message.trimStart();
@@ -105,6 +113,7 @@ export function initConsoleLogger(onLog?: (entry: ConsoleLogEntry) => void): voi
     onLogCallback = onLog;
   }
   if (initialized) return;
+  getConsoleBufferLimit();
   initialized = true;
 
   const origLog = console.log.bind(console);
